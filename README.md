@@ -6,6 +6,8 @@ Proyecto para aprender cómo funciona un sistema SCADA de punta a punta, sin har
 
 - **`simulador_tanque.py`**: simula un PLC que controla un tanque de agua. Cada segundo lee el estado, decide si prender o apagar la bomba y actualiza el nivel. Expone sus datos por **Modbus TCP** (puerto 5020).
 - **`leer_tanque.py`**: cliente Modbus que lee los registros del PLC cada segundo, como lo haría un SCADA.
+- **`recolector.py`**: el *historian*. Lee el PLC por Modbus cada segundo y guarda cada medición en SQLite (`historial.db`). Si el PLC se cae, sigue intentando y se reconecta solo.
+- **`ver_historial.py`**: consultas SQL de reporte (promedios, mínimos y máximos, % de tiempo con la bomba prendida, lecturas en zona peligrosa).
 
 ## Mapa de registros Modbus (holding registers)
 
@@ -23,12 +25,13 @@ En modo automático la bomba se prende debajo del 20 % y se apaga arriba del 90 
 python -m venv venv
 venv/Scripts/python -m pip install -r requirements.txt   # en Windows (Git Bash)
 venv/Scripts/python simulador_tanque.py                  # terminal 1
-venv/Scripts/python leer_tanque.py                       # terminal 2
+venv/Scripts/python recolector.py                        # terminal 2: guarda en historial.db
+venv/Scripts/python ver_historial.py                     # consultas SQL sobre el historial
 ```
 
 ## Próximos pasos
 
 - [x] PLC simulado con Modbus
-- [ ] Backend que guarda el historial en SQL
+- [x] Recolector que guarda el historial en SQLite (`recolector.py`) y consultas de ejemplo (`ver_historial.py`)
 - [ ] Panel HMI web con alarmas y control de la bomba
 - [ ] Login con roles (operador / visitante)
