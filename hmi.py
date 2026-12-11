@@ -6,17 +6,20 @@ Es un servidor web hecho con FastAPI que:
 - lee el historial de la base SQLite que llena el recolector,
 - calcula las alarmas,
 - y deja al operador prender o apagar la bomba y cambiar de modo.
+- Pide login: el operador puede mandar órdenes; el visitante solo mirar.
 
-La pantalla en sí está en static/index.html.
+Las pantallas están en static/ (index.html y login.html).
 """
 import sqlite3
 import threading
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Cookie, Depends, FastAPI, Form, HTTPException
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from pymodbus.client import ModbusTcpClient
+
+import seguridad
 
 # Mismo mapa de registros que el simulador
 REG_NIVEL = 0
@@ -74,13 +77,65 @@ def calcular_alarmas(nivel):
     return alarmas
 
 
+# ---------- Autenticación y permisos ----------
+def usuario_actual(sesion: str | None = Cookie(default=None)):
+    """Dependencia: cualquier usuario logueado."""
+    datos = seguridad.sesiones.get(sesion) if sesion else None
+    if datos is None:
+        raise HTTPException(status_code=401, detail="Tenés que iniciar sesión")
+    return datos
+
+
+def solo_operador(usuario=Depends(usuario_actual)):
+    """Dependencia: solo el rol operador puede mandar órdenes."""
+    if usuario["rol"] != "operador":
+        raise HTTPException(status_code=403, detail="Tu rol solo permite mirar")
+    return usuario
+
+
 @app.get("/")
-def pantalla():
+def pantalla(sesion: str | None = Cookie(default=None)):
+    if not sesion or sesion not in seguridad.sesiones:
+        return RedirectResponse("/login")
     return FileResponse("static/index.html")
 
 
+@app.get("/login")
+def pantalla_login():
+    return FileResponse("static/login.html")
+
+
+@app.post("/api/login")
+def login(usuario: str = Form(), contrasena: str = Form()):
+    rol = seguridad.verificar(usuario, contrasena)
+    if rol is None:
+        # Mismo mensaje si falla el usuario o la contraseña: no damos pistas
+        return RedirectResponse("/login?error=1", status_code=303)
+    seguridad.auditar(usuario, "inicio de sesión")
+    respuesta = RedirectResponse("/", status_code=303)
+    # httponly: JavaScript no puede leer la cookie. samesite: otra web no la puede usar.
+    respuesta.set_cookie("sesion", seguridad.abrir_sesion(usuario, rol),
+                         httponly=True, samesite="strict")
+    return respuesta
+
+
+@app.post("/api/logout")
+def logout(sesion: str | None = Cookie(default=None)):
+    if sesion:
+        seguridad.cerrar_sesion(sesion)
+    respuesta = RedirectResponse("/login", status_code=303)
+    respuesta.delete_cookie("sesion")
+    return respuesta
+
+
+@app.get("/api/yo")
+def yo(usuario=Depends(usuario_actual)):
+    return usuario
+
+
+# ---------- Datos del proceso ----------
 @app.get("/api/estado")
-def estado():
+def estado(usuario=Depends(usuario_actual)):
     datos = leer_plc()
     if datos is None:
         return {"comunicacion": False, "alarmas": ["Sin comunicación con el PLC"]}
@@ -95,7 +150,7 @@ def estado():
 
 
 @app.get("/api/historial")
-def historial(minutos: int = 5):
+def historial(minutos: int = 5, usuario=Depends(usuario_actual)):
     """Mediciones de los últimos N minutos, para el gráfico."""
     try:
         con = sqlite3.connect(BASE)
@@ -121,15 +176,28 @@ class OrdenModo(BaseModel):
     automatico: bool
 
 
+# ---------- Órdenes (solo operador, y quedan auditadas) ----------
 @app.post("/api/bomba")
-def mandar_bomba(orden: OrdenBomba):
+def mandar_bomba(orden: OrdenBomba, usuario=Depends(solo_operador)):
     # Para mandar la bomba a mano, el PLC tiene que estar en modo manual
     escribir_plc(REG_MODO, 0)
     escribir_plc(REG_BOMBA, int(orden.prendida))
+    seguridad.auditar(usuario["usuario"], "prendió la bomba" if orden.prendida else "apagó la bomba")
     return {"ok": True}
 
 
 @app.post("/api/modo")
-def mandar_modo(orden: OrdenModo):
+def mandar_modo(orden: OrdenModo, usuario=Depends(solo_operador)):
     escribir_plc(REG_MODO, int(orden.automatico))
+    seguridad.auditar(usuario["usuario"], "pasó a modo " + ("automático" if orden.automatico else "manual"))
     return {"ok": True}
+
+
+@app.get("/api/auditoria")
+def ver_auditoria(usuario=Depends(usuario_actual)):
+    """Últimas 10 acciones, para mostrar en el panel."""
+    with seguridad.conectar() as con:
+        filas = con.execute(
+            "SELECT fecha_hora, usuario, accion FROM auditoria ORDER BY id DESC LIMIT 10"
+        ).fetchall()
+    return [{"hora": f[0][11:19], "usuario": f[1], "accion": f[2]} for f in filas]

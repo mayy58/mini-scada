@@ -16,6 +16,16 @@
     header { display: flex; justify-content: space-between; align-items: center;
              padding: 14px 24px; border-bottom: 1px solid var(--borde); }
     header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+    .usuario { display: flex; align-items: center; gap: 18px; font-size: 13px; }
+    #quien { color: var(--gris); }
+    #quien b { color: var(--texto); font-weight: 600; }
+    button.chico { padding: 5px 12px; font-size: 13px; }
+    .aviso-rol { display: none; margin-top: 12px; font-size: 13px; color: var(--gris); text-align: center; }
+    .visitante .botones { display: none; }
+    .visitante .aviso-rol { display: block; }
+    #auditoria { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+    #auditoria li { padding: 6px 0; border-bottom: 1px solid var(--borde); color: var(--gris); }
+    #auditoria li b { color: var(--texto); font-weight: 600; }
     .com { font-size: 13px; color: var(--gris); }
     .com .punto { display: inline-block; width: 9px; height: 9px; border-radius: 50%;
                   background: var(--gris); margin-right: 6px; }
@@ -62,7 +72,11 @@
 <body>
   <header>
     <h1>Planta de agua · Tanque T-01</h1>
-    <div id="com" class="com"><span class="punto"></span><span id="com-texto">Conectando…</span></div>
+    <div class="usuario">
+      <div id="com" class="com"><span class="punto"></span><span id="com-texto">Conectando…</span></div>
+      <span id="quien"></span>
+      <form method="post" action="/api/logout"><button class="chico">Salir</button></form>
+    </div>
   </header>
 
   <main>
@@ -84,6 +98,7 @@
         <button id="btn-prender" onclick="mandarBomba(true)">Prender bomba</button>
         <button id="btn-apagar" onclick="mandarBomba(false)">Apagar bomba</button>
       </div>
+      <div class="aviso-rol">Estás como visitante: solo podés mirar.</div>
     </section>
 
     <div class="derecha">
@@ -96,11 +111,33 @@
         <h2>Nivel · últimos 5 minutos</h2>
         <div class="grafico"><canvas id="grafico"></canvas></div>
       </section>
+
+      <section class="panel">
+        <h2>Registro de acciones</h2>
+        <ul id="auditoria"></ul>
+      </section>
     </div>
   </main>
 
   <script>
     const $ = (id) => document.getElementById(id);
+
+    // Pide datos al servidor. Si la sesión venció (401), vuelve al login.
+    async function pedir(url) {
+      const r = await fetch(url);
+      if (r.status === 401) { location.href = "/login"; throw new Error("sin sesión"); }
+      return r.json();
+    }
+
+    // ---------- Quién está conectado ----------
+    async function cargarUsuario() {
+      const yo = await pedir("/api/yo");
+      $("quien").innerHTML = "";
+      const b = document.createElement("b");
+      b.textContent = yo.usuario;
+      $("quien").append(b, " · " + yo.rol);
+      document.body.classList.toggle("visitante", yo.rol !== "operador");
+    }
 
     // ---------- Gráfico de tendencia ----------
     const grafico = new Chart($("grafico"), {
@@ -121,7 +158,7 @@
     // ---------- Actualizar pantalla ----------
     async function actualizarEstado() {
       try {
-        const e = await (await fetch("/api/estado")).json();
+        const e = await pedir("/api/estado");
         mostrarComunicacion(e.comunicacion);
         mostrarAlarmas(e.alarmas);
         if (!e.comunicacion) return;
@@ -141,17 +178,31 @@
 
     async function actualizarGrafico() {
       try {
-        const datos = await (await fetch("/api/historial?minutos=5")).json();
+        const datos = await pedir("/api/historial?minutos=5");
         grafico.data.labels = datos.map((d) => d.hora);
         grafico.data.datasets[0].data = datos.map((d) => d.nivel);
         grafico.update();
       } catch { /* si falla, se reintenta en la próxima vuelta */ }
     }
 
+    async function actualizarAuditoria() {
+      try {
+        const lista = await pedir("/api/auditoria");
+        $("auditoria").innerHTML = "";
+        for (const a of lista) {
+          const li = document.createElement("li");
+          const quien = document.createElement("b");
+          quien.textContent = a.usuario;
+          li.append(a.hora + " · ", quien, " " + a.accion);
+          $("auditoria").appendChild(li);
+        }
+      } catch { /* se reintenta */ }
+    }
+
     function mostrarComunicacion(ok) {
       $("com").className = "com " + (ok ? "ok" : "caida");
       $("com-texto").textContent = ok ? "PLC en línea" : "PLC sin comunicación";
-      document.querySelectorAll("button").forEach((b) => (b.disabled = !ok));
+      document.querySelectorAll(".botones button").forEach((b) => (b.disabled = !ok));
     }
 
     function mostrarAlarmas(lista) {
@@ -171,16 +222,18 @@
     async function mandar(url, cuerpo) {
       const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
                                    body: JSON.stringify(cuerpo) });
-      if (!r.ok) alert("No se pudo enviar la orden: " + (await r.text()));
-      actualizarEstado();
+      if (r.status === 401) { location.href = "/login"; return; }
+      if (!r.ok) alert("No se pudo enviar la orden: " + (await r.json()).detail);
+      actualizarEstado(); actualizarAuditoria();
     }
     const mandarBomba = (prendida) => mandar("/api/bomba", { prendida });
     const mandarModo = (automatico) => mandar("/api/modo", { automatico });
 
-    // ---------- Bucle: cada 1 s el estado, cada 2 s el gráfico ----------
-    actualizarEstado(); actualizarGrafico();
+    // ---------- Bucle: estado cada 1 s, gráfico cada 2 s, registro cada 5 s ----------
+    cargarUsuario(); actualizarEstado(); actualizarGrafico(); actualizarAuditoria();
     setInterval(actualizarEstado, 1000);
     setInterval(actualizarGrafico, 2000);
+    setInterval(actualizarAuditoria, 5000);
   </script>
 </body>
 </html>
