@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mini SCADA · Planta de agua</title>
+  <!-- Chart.js 4.6.3 guardado localmente: el HMI funciona sin internet, como en una planta -->
+  <script src="/static/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --fondo: #1b1f24; --panel: #252b33; --borde: #353d48; --texto: #e6e9ed;
+      --gris: #8b95a1; --agua: #3b8fd9; --ok: #3fb37f; --alarma: #e5484d; --aviso: #f0a33a;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; background: var(--fondo); color: var(--texto); }
+    header { display: flex; justify-content: space-between; align-items: center;
+             padding: 14px 24px; border-bottom: 1px solid var(--borde); }
+    header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+    .com { font-size: 13px; color: var(--gris); }
+    .com .punto { display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+                  background: var(--gris); margin-right: 6px; }
+    .com.ok .punto { background: var(--ok); }
+    .com.caida .punto { background: var(--alarma); }
+
+    main { display: grid; grid-template-columns: 300px 1fr; gap: 20px; padding: 20px 24px; }
+    .panel { background: var(--panel); border: 1px solid var(--borde); border-radius: 8px; padding: 18px; }
+    .panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
+                color: var(--gris); margin: 0 0 14px; font-weight: 600; }
+
+    /* Tanque */
+    .tanque { position: relative; width: 140px; height: 220px; margin: 0 auto;
+              border: 3px solid var(--gris); border-top: none; border-radius: 0 0 10px 10px; overflow: hidden; }
+    .agua { position: absolute; bottom: 0; left: 0; right: 0; background: var(--agua);
+            transition: height .8s ease; }
+    .marca { position: absolute; left: 0; right: 0; border-top: 1px dashed rgba(255,255,255,.35);
+             font-size: 10px; color: var(--gris); padding-left: 4px; }
+    .nivel-num { text-align: center; font-size: 36px; font-weight: 700; margin-top: 12px;
+                 font-variant-numeric: tabular-nums; }
+
+    /* Estado y botones */
+    .fila { display: flex; justify-content: space-between; align-items: center; margin: 10px 0; }
+    .estado { font-weight: 600; }
+    .estado.on { color: var(--ok); }
+    .botones { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+    button { background: #323a45; color: var(--texto); border: 1px solid var(--borde);
+             border-radius: 6px; padding: 10px; font-size: 14px; cursor: pointer; }
+    button:hover:not(:disabled) { background: #3c4653; }
+    button.activo { border-color: var(--agua); color: #fff; background: #2a4a6b; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+
+    /* Alarmas */
+    #alarmas { list-style: none; margin: 0; padding: 0; }
+    #alarmas li { padding: 10px 12px; border-radius: 6px; margin-bottom: 6px;
+                  background: rgba(229,72,77,.15); border-left: 4px solid var(--alarma); }
+    #alarmas li.ninguna { background: rgba(63,179,127,.12); border-left-color: var(--ok); color: var(--gris); }
+
+    .derecha { display: flex; flex-direction: column; gap: 20px; }
+    .grafico { height: 300px; }
+    @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Planta de agua · Tanque T-01</h1>
+    <div id="com" class="com"><span class="punto"></span><span id="com-texto">Conectando…</span></div>
+  </header>
+
+  <main>
+    <section class="panel">
+      <h2>Tanque</h2>
+      <div class="tanque">
+        <div id="agua" class="agua" style="height: 0%"></div>
+        <div class="marca" style="bottom: 90%">90 %</div>
+        <div class="marca" style="bottom: 20%">20 %</div>
+      </div>
+      <div id="nivel" class="nivel-num">--.- %</div>
+
+      <div class="fila"><span>Bomba</span><span id="bomba" class="estado">--</span></div>
+      <div class="fila"><span>Modo</span><span id="modo" class="estado">--</span></div>
+
+      <div class="botones">
+        <button id="btn-auto" onclick="mandarModo(true)">Automático</button>
+        <button id="btn-manual" onclick="mandarModo(false)">Manual</button>
+        <button id="btn-prender" onclick="mandarBomba(true)">Prender bomba</button>
+        <button id="btn-apagar" onclick="mandarBomba(false)">Apagar bomba</button>
+      </div>
+    </section>
+
+    <div class="derecha">
+      <section class="panel">
+        <h2>Alarmas activas</h2>
+        <ul id="alarmas"><li class="ninguna">Sin alarmas</li></ul>
+      </section>
+
+      <section class="panel">
+        <h2>Nivel · últimos 5 minutos</h2>
+        <div class="grafico"><canvas id="grafico"></canvas></div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    // ---------- Gráfico de tendencia ----------
+    const grafico = new Chart($("grafico"), {
+      type: "line",
+      data: { labels: [], datasets: [{ data: [], borderColor: "#3b8fd9", borderWidth: 2,
+              pointRadius: 0, tension: 0.2, fill: true, backgroundColor: "rgba(59,143,217,.12)" }] },
+      options: {
+        animation: false, maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          y: { min: 0, max: 100, ticks: { color: "#8b95a1", callback: (v) => v + " %" },
+               grid: { color: "#353d48" } },
+          x: { ticks: { color: "#8b95a1", maxTicksLimit: 6 }, grid: { display: false } },
+        },
+      },
+    });
+
+    // ---------- Actualizar pantalla ----------
+    async function actualizarEstado() {
+      try {
+        const e = await (await fetch("/api/estado")).json();
+        mostrarComunicacion(e.comunicacion);
+        mostrarAlarmas(e.alarmas);
+        if (!e.comunicacion) return;
+
+        $("agua").style.height = e.nivel + "%";
+        $("nivel").textContent = e.nivel.toFixed(1) + " %";
+        $("bomba").textContent = e.bomba ? "PRENDIDA" : "Apagada";
+        $("bomba").className = "estado" + (e.bomba ? " on" : "");
+        $("modo").textContent = e.automatico ? "Automático" : "Manual";
+        $("btn-auto").classList.toggle("activo", e.automatico);
+        $("btn-manual").classList.toggle("activo", !e.automatico);
+      } catch {
+        mostrarComunicacion(false);
+        mostrarAlarmas(["Sin comunicación con el servidor HMI"]);
+      }
+    }
+
+    async function actualizarGrafico() {
+      try {
+        const datos = await (await fetch("/api/historial?minutos=5")).json();
+        grafico.data.labels = datos.map((d) => d.hora);
+        grafico.data.datasets[0].data = datos.map((d) => d.nivel);
+        grafico.update();
+      } catch { /* si falla, se reintenta en la próxima vuelta */ }
+    }
+
+    function mostrarComunicacion(ok) {
+      $("com").className = "com " + (ok ? "ok" : "caida");
+      $("com-texto").textContent = ok ? "PLC en línea" : "PLC sin comunicación";
+      document.querySelectorAll("button").forEach((b) => (b.disabled = !ok));
+    }
+
+    function mostrarAlarmas(lista) {
+      $("alarmas").innerHTML = "";
+      if (lista.length === 0) {
+        $("alarmas").innerHTML = '<li class="ninguna">Sin alarmas</li>';
+        return;
+      }
+      for (const texto of lista) {
+        const li = document.createElement("li");
+        li.textContent = texto; // textContent (no innerHTML) para no inyectar HTML
+        $("alarmas").appendChild(li);
+      }
+    }
+
+    // ---------- Órdenes del operador ----------
+    async function mandar(url, cuerpo) {
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+                                   body: JSON.stringify(cuerpo) });
+      if (!r.ok) alert("No se pudo enviar la orden: " + (await r.text()));
+      actualizarEstado();
+    }
+    const mandarBomba = (prendida) => mandar("/api/bomba", { prendida });
+    const mandarModo = (automatico) => mandar("/api/modo", { automatico });
+
+    // ---------- Bucle: cada 1 s el estado, cada 2 s el gráfico ----------
+    actualizarEstado(); actualizarGrafico();
+    setInterval(actualizarEstado, 1000);
+    setInterval(actualizarGrafico, 2000);
+  </script>
+</body>
+</html>
