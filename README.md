@@ -1,6 +1,6 @@
 # Mini SCADA: planta de agua
 
-Sistema SCADA completo a escala, hecho en Python: un **PLC simulado** que controla un tanque de agua, comunicación por **Modbus TCP**, un **historian** que guarda las mediciones en **SQL**, y un **panel HMI web** con alarmas, tendencias, control de la bomba y **login con roles y auditoría**.
+Mini sistema SCADA a escala, hecho en Python: un **PLC simulado** que controla un tanque de agua, comunicación por **Modbus TCP**, un **historian** que guarda las mediciones en **SQL**, y un **panel HMI web** con alarmas, tendencias, control de la bomba y **login con roles y auditoría**.
 
 Todo corre en una PC, sin hardware.
 
